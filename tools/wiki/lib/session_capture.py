@@ -1435,7 +1435,8 @@ def _resolve(path: Path) -> Path:
 
 
 # Session fact attachment (vault-graph contracts vault-session-facts/v1 and v2).
-# The only write path for <part>.facts.md. It writes one new file next to the part and never overwrites.
+# The only write path for <part>.facts.md. It writes one new file next to the part and never overwrites, with one
+# explicit exception: replace_v1 (CLI --replace-v1) swaps an existing v1 attachment for a checked v2 one.
 # Input schema /1 writes a v1 attachment. Input schema /2 writes a v2 attachment, whose facts may also carry
 # a kind, concept tags and code anchors. Each file and commit anchor names its repository, and a file path is
 # relative to that repository's root. The attachment writes an anchor as <repo>:<path> or <repo>:<commit>.
@@ -1470,7 +1471,7 @@ _EXCHANGE_LINE_RE = re.compile(r"^<!-- vg:exchange id=(?P<id>[^\s]+)(?: |-->)", 
 
 @dataclass(frozen=True)
 class AttachFactsResult:
-    status: str  # "written", "exists" or "rejected"
+    status: str  # "written", "replaced", "exists" or "rejected"
     path: str  # Where the attachment is or would be, relative to the vault root when it is inside it.
     reason: str | None = None  # Reason code when rejected.
     facts: int = 0
@@ -1484,6 +1485,8 @@ class AttachFactsResult:
     def message(self) -> str:
         if self.status == "written":
             return f"Wrote {self.path} ({self.facts} facts)."
+        if self.status == "replaced":
+            return f"Replaced the {FACTS_SCHEMA} attachment {self.path} with {FACTS_SCHEMA_V2} ({self.facts} facts)."
         if self.status == "exists":
             return f"{self.path} already exists; left unchanged."
         return f"Rejected ({self.reason}): {self.detail} Nothing written to {self.path}."
@@ -1500,12 +1503,16 @@ class _FactsRejected(Exception):
 
 
 def attach_session_facts(
-    vault_root: Path, session: Path, facts_input: Path, now: datetime | None = None
+    vault_root: Path, session: Path, facts_input: Path, now: datetime | None = None, replace_v1: bool = False
 ) -> AttachFactsResult:
     """Check facts_input against the part file session and write <part>.facts.md next to it.
 
     An existing attachment gives exists before any check. Any failed check gives rejected with a
     reason code and writes nothing.
+
+    replace_v1: when the existing attachment is vault-session-facts/v1, run the same checks on a /2 input and
+    atomically replace the attachment with the v2 one (status replaced). A /1 input is rejected (bad_input).
+    An existing v2 attachment still gives exists.
     """
     root = _resolve(Path(vault_root))
     part_path = Path(session).expanduser()
@@ -1515,11 +1522,18 @@ def attach_session_facts(
     attachment = part_path.with_name(_facts_name(part_path.name))
     relative = _vault_relative(root, attachment)
 
+    replacing = False
     if attachment.exists():
-        return AttachFactsResult("exists", relative, facts=_existing_fact_count(attachment))
+        if not (replace_v1 and _existing_facts_schema(attachment) == FACTS_SCHEMA):
+            return AttachFactsResult("exists", relative, facts=_existing_fact_count(attachment))
+        replacing = True
     try:
         part_relative, frontmatter, part_bytes, body = _read_part(root, part_path)
         data = _read_facts_input(Path(facts_input).expanduser())
+        if replacing and data["schema"] != FACTS_INPUT_SCHEMA_V2:
+            raise _FactsRejected(
+                "bad_input", f"Replacing the {FACTS_SCHEMA} attachment needs schema {FACTS_INPUT_SCHEMA_V2}."
+            )
         actual = hashlib.sha256(part_bytes).hexdigest()
         if data["source_sha256"] != actual:
             raise _FactsRejected(
@@ -1557,6 +1571,10 @@ def attach_session_facts(
     }
     lines = "".join(_fact_lines(fact, v2) for fact in facts)
     text = _facts_text(attachment_frontmatter, lines)
+    if replacing:
+        if not _replace_v1_file(attachment, text):
+            return AttachFactsResult("exists", relative, facts=_existing_fact_count(attachment))
+        return AttachFactsResult("replaced", relative, facts=len(facts))
     if not write_new_file(attachment, text):
         return AttachFactsResult("exists", relative, facts=_existing_fact_count(attachment))
     return AttachFactsResult("written", relative, facts=len(facts))
@@ -1607,6 +1625,40 @@ def _vault_relative(root: Path, path: Path) -> str:
         return path.relative_to(root).as_posix()
     except ValueError:
         return str(path)
+
+
+def _replace_v1_file(path: Path, text: str) -> bool:
+    """Write text to a dot temp file in the same folder, then os.replace it over the v1 attachment at path.
+
+    Returns False and leaves path untouched when path no longer holds a v1 attachment. The temp file is always
+    removed when it was not moved into place.
+    """
+    handle, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(text.encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp, _default_file_mode())
+        if _existing_facts_schema(path) != FACTS_SCHEMA:
+            return False
+        os.replace(temp, path)
+        return True
+    finally:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _existing_facts_schema(path: Path) -> str | None:
+    try:
+        raw_frontmatter, _ = split_session_text(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    schema = _parse_frontmatter(raw_frontmatter or "")[0].get("schema")
+    return schema if isinstance(schema, str) else None
 
 
 def _existing_fact_count(path: Path) -> int:

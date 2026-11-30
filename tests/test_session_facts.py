@@ -517,6 +517,192 @@ class AttachFactsV2Tests(AttachFactsTests):
         self.assertNotIn("kind", text)
 
 
+
+class AttachFactsReplaceV1Tests(unittest.TestCase):
+    """--replace-v1 swaps an existing v1 attachment for a checked v2 one (vault-graph contract v2 section 1.1)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        _minimal_vault(self.root)
+        self.part = _write_part(self.root)
+        self.facts_path = self.root.parent / f"{self.root.name}-facts.json"
+        self.attachment = self.root / FACTS_REL
+
+    def tearDown(self):
+        self.facts_path.unlink(missing_ok=True)
+        self._tmp.cleanup()
+
+    def _input(self, schema: str = "vault-session-facts-input/2", **overrides: object) -> dict:
+        data: dict = {
+            "schema": schema,
+            "session_id": SESSION_ID,
+            "source_sha256": _sha(self.part),
+            "extractor": "claude",
+            "model": "claude-sonnet-5-5",
+            "facts": [
+                {"date": "2023-05-20", "text": "사용자는 보석 감정을 알아보고 있다.", "exchange_id": "x0001",
+                 "kind": "question", "concepts": ["보석 감정"], "anchors": {"files": [_file("tools/wiki/cli.py")]}},
+            ],
+        }
+        data.update(overrides)
+        return data
+
+    def _attach(self, data: dict, *flags: str) -> tuple[int, dict]:
+        self.facts_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        code, output = _run_wiki_cli(
+            self.root, "sessions", "attach-facts", "--session", PART_REL, "--facts", str(self.facts_path), "--json",
+            *flags,
+        )
+        return code, json.loads(output.strip().splitlines()[-1])
+
+    def _write_v1(self) -> bytes:
+        code, result = self._attach(self._input(schema="vault-session-facts-input/1"))
+        self.assertEqual((0, "written"), (code, result["status"]), result)
+        return self.attachment.read_bytes()
+
+    def _hidden_files(self) -> list[str]:
+        return [p.name for p in self.attachment.parent.iterdir() if p.name.startswith(".")]
+
+    def test_help_lists_replace_v1(self):
+        import subprocess
+
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "wiki" / "cli.py"), "sessions", "attach-facts", "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertIn("--replace-v1", completed.stdout)
+
+    def test_without_option_v1_attachment_gives_exists_before_validation(self):
+        v1 = self._write_v1()
+
+        code, result = self._attach({"schema": "wrong"})
+
+        self.assertEqual(0, code, result)
+        self.assertEqual({"status": "exists", "path": FACTS_REL, "reason": None, "facts": 1}, result)
+        self.assertEqual(v1, self.attachment.read_bytes())
+
+    def test_v1_attachment_is_replaced_with_v2(self):
+        from tools.wiki.lib.session_capture import attach_session_facts
+
+        self._write_v1()
+        part_before = self.part.read_bytes()
+        self.facts_path.write_text(json.dumps(self._input(), ensure_ascii=False), encoding="utf-8")
+
+        result = attach_session_facts(self.root, Path(PART_REL), self.facts_path, now=NOW, replace_v1=True)
+
+        self.assertEqual(("replaced", FACTS_REL, None, 1), (result.status, result.path, result.reason, result.facts))
+        self.assertEqual(0, result.exit_code)
+        self.assertEqual(
+            "---\n"
+            "schema: vault-session-facts/v2\n"
+            "agent: claude-code\n"
+            f'session_id: "{SESSION_ID}"\n'
+            "part: 1\n"
+            f"source: {PART_REL}\n"
+            f'source_sha256: "{_sha(self.part)}"\n'
+            "extractor: claude\n"
+            "model: claude-sonnet-5-5\n"
+            'generated_at: "2026-11-16T03:00:00Z"\n'
+            "fact_count: 1\n"
+            "---\n"
+            "\n"
+            "- 2023-05-20 사용자는 보석 감정을 알아보고 있다. (exchange x0001)\n"
+            "  - kind: question\n"
+            "  - concepts: 보석 감정\n"
+            f"  - files: {REPO}:tools/wiki/cli.py\n",
+            self.attachment.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(part_before, self.part.read_bytes())
+        self.assertEqual([], self._hidden_files())
+
+    def test_cli_replaced_json_and_text_output(self):
+        self._write_v1()
+
+        code, result = self._attach(self._input(), "--replace-v1")
+
+        self.assertEqual(0, code, result)
+        self.assertEqual({"status": "replaced", "path": FACTS_REL, "reason": None, "facts": 1}, result)
+        self.assertIn("schema: vault-session-facts/v2\n", self.attachment.read_text(encoding="utf-8"))
+
+        self.attachment.unlink()
+        self._write_v1()
+        self.facts_path.write_text(json.dumps(self._input(), ensure_ascii=False), encoding="utf-8")
+        code, output = _run_wiki_cli(
+            self.root, "sessions", "attach-facts", "--session", PART_REL, "--facts", str(self.facts_path),
+            "--replace-v1",
+        )
+        self.assertEqual(0, code, output)
+        self.assertIn(f"Replaced the vault-session-facts/v1 attachment {FACTS_REL}", output)
+
+    def test_failed_validation_keeps_v1_file(self):
+        cases = (
+            ("source_mismatch", self._input(source_sha256="0" * 64)),
+            ("session_id_mismatch", self._input(session_id="other")),
+            ("bad_kind", self._input(facts=[{"date": "2023-05-20", "text": "사실.", "exchange_id": "x0001",
+                                              "kind": "rule"}])),
+            ("unknown_exchange", self._input(facts=[{"date": "2023-05-20", "text": "사실.", "exchange_id": "x0009"}])),
+            ("no_facts", self._input(facts=[])),
+        )
+        v1 = self._write_v1()
+        for reason, data in cases:
+            with self.subTest(reason=reason):
+                code, result = self._attach(data, "--replace-v1")
+                self.assertEqual(1, code, result)
+                self.assertEqual({"status": "rejected", "path": FACTS_REL, "reason": reason, "facts": 0}, result)
+                self.assertEqual(v1, self.attachment.read_bytes())
+                self.assertEqual([], self._hidden_files())
+
+    def test_v1_input_is_bad_input(self):
+        v1 = self._write_v1()
+
+        code, result = self._attach(self._input(schema="vault-session-facts-input/1"), "--replace-v1")
+
+        self.assertEqual(1, code, result)
+        self.assertEqual({"status": "rejected", "path": FACTS_REL, "reason": "bad_input", "facts": 0}, result)
+        self.assertEqual(v1, self.attachment.read_bytes())
+
+    def test_v2_attachment_gives_exists(self):
+        code, result = self._attach(self._input())
+        self.assertEqual((0, "written"), (code, result["status"]), result)
+        v2 = self.attachment.read_bytes()
+
+        for data in (self._input(), self._input(schema="vault-session-facts-input/1"), {"schema": "wrong"}):
+            with self.subTest(schema=data["schema"]):
+                code, result = self._attach(data, "--replace-v1")
+                self.assertEqual(0, code, result)
+                self.assertEqual({"status": "exists", "path": FACTS_REL, "reason": None, "facts": 1}, result)
+                self.assertEqual(v2, self.attachment.read_bytes())
+
+    def test_no_attachment_takes_written_path(self):
+        for schema, written in (
+            ("vault-session-facts-input/2", "vault-session-facts/v2"),
+            ("vault-session-facts-input/1", "vault-session-facts/v1"),
+        ):
+            with self.subTest(schema=schema):
+                self.attachment.unlink(missing_ok=True)
+                code, result = self._attach(self._input(schema=schema), "--replace-v1")
+                self.assertEqual(0, code, result)
+                self.assertEqual({"status": "written", "path": FACTS_REL, "reason": None, "facts": 1}, result)
+                self.assertIn(f"schema: {written}\n", self.attachment.read_text(encoding="utf-8"))
+
+    def test_replaced_committed_attachment_fails_git_check(self):
+        self._write_v1()
+        _init_git_vault(self.root)
+        _commit_all(self.root, "session and v1 facts")
+
+        code, result = self._attach(self._input(), "--replace-v1")
+        self.assertEqual((0, "replaced"), (code, result["status"]), result)
+        _commit_all(self.root, "v2 facts")
+
+        code, output = _run_wiki_cli(self.root, "sessions", "git-check")
+        self.assertEqual(1, code, output)
+        self.assertIn(FACTS_REL, output)
+
+
 class FactsNotSessionFilesTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

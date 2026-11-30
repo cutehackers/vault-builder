@@ -180,7 +180,7 @@
       "mode": "0644",
       "path": "tools/wiki/cli.py",
       "policy": "replace-if-unmodified",
-      "sha256": "9d457f515bf340a0f165353c6ff9d9fc1932218806f019c0fe919760dbdb82a0"
+      "sha256": "2e55d7bb606c004949e2943e69f65d563ab6c5d1d3ebe947023e47388aea2043"
     },
     "tools/wiki/lib/.gitkeep": {
       "mode": "0644",
@@ -318,7 +318,7 @@
       "mode": "0644",
       "path": "tools/wiki/lib/session_capture.py",
       "policy": "replace-if-unmodified",
-      "sha256": "451de7285d8d2aaf7cf78ade47feadbe0ff8f8c137287a1e76811097ef045ce9"
+      "sha256": "3b2d21bdf3430c1a86fccfe5903fc53a5372cee17d3b2ecf93d43337319f8f38"
     },
     "tools/wiki/lib/source_registry.py": {
       "mode": "0644",
