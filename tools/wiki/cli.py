@@ -266,7 +266,9 @@ def main(argv: list[str] | None = None) -> int:
         description=(
             "Write the immutable fact attachment <part>.facts.md (vault-session-facts/v1 or v2) next to one "
             "vault-session/v2 part file of this vault, after checking the facts JSON against the part. "
-            "Never overwrites: an existing attachment gives exists. Exit 0 for written or exists, 1 for rejected."
+            "Never overwrites, except with --replace-v1: an existing attachment gives exists. "
+            "Exit 0 for written, replaced or exists, 1 for rejected. "
+            "A replaced attachment that was already committed makes sessions git-check fail, as any changed session file does."
         ),
     )
     sessions_attach_facts.add_argument(
@@ -274,6 +276,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     sessions_attach_facts.add_argument(
         "--facts", required=True, help="Input JSON (vault-session-facts-input/1 or /2). Read only; may be outside the vault."
+    )
+    sessions_attach_facts.add_argument(
+        "--replace-v1",
+        action="store_true",
+        help=(
+            "When the existing attachment is vault-session-facts/v1, check a vault-session-facts-input/2 input the "
+            "same way as a new write and atomically replace the attachment with v2 (status replaced). "
+            "A /1 input is rejected. An existing v2 attachment still gives exists."
+        ),
     )
     sessions_attach_facts.add_argument("--json", action="store_true")
 
@@ -285,7 +296,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.sessions_command == "git-check":
             return _sessions_git_check()
         if args.sessions_command == "attach-facts":
-            result = attach_session_facts(ROOT, Path(args.session), Path(args.facts))
+            result = attach_session_facts(
+                ROOT, Path(args.session), Path(args.facts), replace_v1=args.replace_v1
+            )
             if args.json:
                 print(json.dumps(result.as_json(), ensure_ascii=False))
             else:
