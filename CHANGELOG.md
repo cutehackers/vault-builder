@@ -25,8 +25,17 @@ vault-builder의 릴리스별 변경을 기록한다. 형식은 [Keep a Changelo
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-01
+
+vault-graph가 세션 사실에 종류, 개념 태그, 코드 앵커를 담고 옛 v1 첨부를 다시 채우려면 Vault 명령이 새 입력을 받고 v1 첨부를 바꿀 수 있어야 했다. 기존 입력과 첨부는 그대로 동작하는 새 기능이라 MINOR로 올렸다.
+
+| 릴리스 | contract | manifest schema | vault-map |
+| --- | --- | --- | --- |
+| 5.2.0 | 6 | 6 | 2 |
+
 ### Added
 
+- `sessions attach-facts --replace-v1`이 기존 첨부가 `vault-session-facts/v1`이고 입력이 `/2`일 때만, 새로 쓸 때와 같은 검사를 거쳐 v2 첨부로 원자적으로 바꾸고 `replaced`를 낸다. 기존 v2 첨부는 그대로 `exists`이고, `/1` 입력은 `bad_input`으로 거부한다. 옵션이 없으면 동작이 같다. 커밋된 첨부를 바꾸면 `sessions git-check`는 지금처럼 실패로 보고한다.
 - `sessions attach-facts`가 입력 `vault-session-facts-input/2`를 받아 `vault-session-facts/v2` 첨부를 쓴다. 사실마다 종류(decision, change, problem, preference, question), 개념 태그, 코드 앵커(파일 경로와 commit, 항목마다 저장소 식별자와 그 저장소 root 기준 경로)를 더할 수 있고, 형식이 틀리면 `bad_input`, `bad_kind`, `bad_concept`, `bad_anchor`, `secret`로 거부한다. `/1` 입력과 v1 첨부는 그대로 쓰고 읽힌다. 계약은 `docs/contracts/vault-session-facts-v2.md`에 있다.
 
 ### Changed
@@ -34,6 +43,10 @@ vault-builder의 릴리스별 변경을 기록한다. 형식은 [Keep a Changelo
 - `README.md`와 `README-kr.md`를 짧게 다시 쓴다. vault-builder 소개, 설치, 설치 다음 할 일, 자동으로 실행되는 일(세션 보관과 직접 실행 방법), 직접 실행하는 명령(사실 첨부), 사람이 할 일만 두고, 자세한 내용은 `docs/usage.md`의 절로 연결한다. README와 두 html 페이지는 vault-builder 밖의 도구를 설명하지 않는다.
 - `docs/usage.md`에 `review propose`로 시작하는 기억 검토 흐름, `sessions attach-facts`, 훅 실행기의 자동 수집 순서, 세션 보관을 직접 실행하는 방법을 더하고, vault-builder 밖 도구의 동작 설명을 빼고(테스트가 고정한 세 줄은 남김), 새로 install한 vault의 contract를 3에서 6으로 고친다.
 - `docs/html/vault-roadmap.html`과 `docs/html/vault-structure-map.html`을 5.1.0(contract 6) 코드와 git 이력에 맞춘다. 관리 파일 hash가 바뀌어 v6 카탈로그를 다시 만든다.
+
+### Upgrade
+
+- Claude Code를 종료하고 `vault-builder setup`을 다시 실행하거나, vault마다 audit와 apply를 실행한다. 순서는 5.0.0 Upgrade 절과 같다.
 
 ## [5.1.0] - 2026-11-16
 
